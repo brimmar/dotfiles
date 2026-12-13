@@ -6,6 +6,11 @@ export interface AiToolsRoleProps {
 }
 
 export function aiToolsRole(props: AiToolsRoleProps = {}) {
+  // Claude Code
+  const claude = script('curl -fsSL https://claude.ai/install.sh | bash', {
+    unless: 'test -x ~/.local/bin/claude',
+    dependsOn: props.curl ? [props.curl] : [],
+  });
 
   // Antigravity CLI (agy)
   const agyCli = script('curl -fsSL https://antigravity.google/cli/install.sh | bash', {
@@ -23,9 +28,24 @@ export function aiToolsRole(props: AiToolsRoleProps = {}) {
     },
   );
 
+  // Cloudflare CLI via Vite+
+  const cf = script(
+    'PATH="$HOME/.local/share/vite-plus/bin:$HOME/.vite-plus/bin:$PATH" vp install -g cf',
+    {
+      unless: 'test -e ~/.local/share/vite-plus/bin/cf || test -e ~/.vite-plus/bin/cf',
+      dependsOn: [codex],
+    },
+  );
+
+  // Resend CLI
+  const resend = script('curl -fsSL https://resend.com/install.sh | bash', {
+    unless: 'test -x ~/.resend/bin/resend',
+    dependsOn: props.curl ? [props.curl] : [],
+  });
+
   // Opencode
   const opencode = script('curl -fsSL https://opencode.ai/install | bash', {
-    unless: 'command -v opencode >/dev/null 2>&1 || test -f ~/.local/bin/opencode',
+    unless: 'command -v opencode >/dev/null 2>&1 || test -f ~/.opencode/bin/opencode',
     dependsOn: props.curl ? [props.curl] : [],
   });
 
@@ -36,5 +56,5 @@ export function aiToolsRole(props: AiToolsRoleProps = {}) {
     dependsOn: props.curl ? [props.curl] : [],
   });
 
-  return { agyCli, codex, opencode, grok };
+  return { claude, agyCli, codex, cf, resend, opencode, grok };
 }

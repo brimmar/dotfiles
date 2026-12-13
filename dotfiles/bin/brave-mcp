@@ -1,0 +1,229 @@
+#!/usr/bin/env bash
+# brave-mcp - give one agent session its own invisible Brave, then run chrome-devtools-mcp against it.
+#
+# Configured as the MCP server command instead of `npx chrome-devtools-mcp`. Each invocation:
+#   1. makes a throwaway profile seeded with the session's logins,
+#   2. starts Brave headless on a free port (no window, no focus, no mouse),
+#   3. points chrome-devtools-mcp at it over CDP,
+#   4. tears the browser and profile down when the session ends.
+# Two sessions never share a browser, a profile, or a debugging port.
+set -uo pipefail
+
+BRAVE_BIN=${BRAVE_BIN:-/usr/bin/brave-browser}
+MCP_PKG=${BRAVE_MCP_PKG:-chrome-devtools-mcp@1.13.0}
+RUNTIME=${BRAVE_MCP_RUNTIME:-$HOME/.cache/brave-mcp/run}
+SEED=${BRAVE_MCP_SEED:-$HOME/.cache/brave-mcp/profile}
+VIEWPORT=${BRAVE_MCP_VIEWPORT:-1600,1000}
+
+args=()
+SAVE=${BRAVE_MCP_SAVE:-1}
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --seed) SEED=$2; shift 2 ;;
+    --seed=*) SEED=${1#*=}; shift ;;
+    --save) SAVE=1; shift ;;
+    --no-save) SAVE=0; shift ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+
+free_port() {
+  # Ask the kernel rather than guessing: the browser writes the port it bound
+  # to into DevToolsActivePort. Two sessions started at the same moment can
+  # never collide.
+  local i
+  for i in $(seq 1 100); do
+    [ -s "$dir/DevToolsActivePort" ] && { sed -n 1p "$dir/DevToolsActivePort"; return 0; }
+    kill -0 "$bpid" 2>/dev/null || return 1
+    sleep 0.1
+  done
+  return 1
+}
+
+# Remove profiles whose session never cleaned up. The MCP client can kill the
+# whole process group, watchdog included, so neither trap above gets to run.
+# A profile is live while a browser holds it; the age check covers a session
+# that has made its dir but not started its browser yet.
+sweep_stale() {
+  local d live
+  live=$(pgrep -af -- "--user-data-dir=$RUNTIME/session" 2>/dev/null)
+  for d in "$RUNTIME"/session.*; do
+    [ -d "$d" ] || continue
+    case "$live" in *"--user-data-dir=$d "*) continue ;; esac
+    [ -n "$(find "$d" -maxdepth 0 -mmin +2 2>/dev/null)" ] && rm -rf "$d"
+  done
+}
+
+mkdir -p "$RUNTIME"
+sweep_stale >/dev/null 2>&1 &
+dir=$(mktemp -d "$RUNTIME/session.XXXXXX")
+log="$dir/brave.log"
+port=""
+
+# Only auth-bearing state is carried over. Everything else gets rebuilt, so a
+# session never inherits another session's windows, history, or half-finished tabs.
+# Cookie DBs are snapshot with sqlite's backup API rather than copied, so a
+# concurrent session merging into the seed cannot hand us a torn file.
+seed_in() {
+  local f=$1
+  [ -f "$SEED/$f" ] || return 0
+  mkdir -p "$dir/$(dirname "$f")"
+  if command -v sqlite3 >/dev/null 2>&1 && sqlite3 "$SEED/$f" ".backup '$dir/$f'" 2>/dev/null; then
+    return 0
+  fi
+  cp --reflink=auto "$SEED/$f" "$dir/$f" 2>/dev/null || cp "$SEED/$f" "$dir/$f"
+}
+seed_in "Local State"
+seed_in Default/Preferences
+seed_in Default/Cookies
+seed_in Default/Network/Cookies
+if [ -d "$SEED/Default/Local Storage" ]; then
+  cp -a --reflink=auto "$SEED/Default/Local Storage" "$dir/Default/" 2>/dev/null
+fi
+
+setsid "$BRAVE_BIN" \
+  --headless=new \
+  --remote-debugging-port=0 \
+  --user-data-dir="$dir" \
+  --no-first-run \
+  --no-default-browser-check \
+  --noerrdialogs \
+  --disable-dev-shm-usage \
+  --disable-breakpad \
+  --hide-scrollbars \
+  --window-size="$VIEWPORT" \
+  --disable-backgrounding-occluded-windows \
+  --disable-background-timer-throttling \
+  --disable-features=Translate,MediaRouter \
+  --enable-unsafe-webgpu \
+  --enable-features=Vulkan \
+  about:blank >"$log" 2>&1 &
+bpid=$!
+
+# brave-browser is a launcher script, so the browser is not a direct child of
+# ours: killing $bpid alone would orphan a whole Chromium tree. setsid makes
+# $bpid the group leader and the group id outlives the launcher.
+# Brave only commits the cookie DB to disk on a clean browser shutdown. Closing
+# pages (/json/close), SIGTERM and SIGKILL all leave the newest cookies in an
+# uncommitted journal, so a login made in this session would silently vanish.
+# Browser.close is the one shutdown path that flushes it.
+graceful_close() {
+  [ -n "$port" ] || return 1
+  local path
+  path=$(sed -n 2p "$dir/DevToolsActivePort" 2>/dev/null)
+  [ -n "$path" ] || return 1
+  node -e '
+    const ws = new WebSocket(process.argv[1]);
+    const done = () => { try { ws.close(); } catch {} };
+    ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: "Browser.close" }));
+    ws.onmessage = done;
+    ws.onerror = () => process.exit(1);
+    setTimeout(done, 3000);
+  ' "ws://127.0.0.1:$port$path" >/dev/null 2>&1
+}
+
+kill_tree() {
+  graceful_close
+  for _ in $(seq 1 40); do
+    kill -0 -- -"$bpid" 2>/dev/null || return 0
+    sleep 0.1
+  done
+  kill -TERM -- -"$bpid" 2>/dev/null
+  for _ in $(seq 1 30); do
+    kill -0 -- -"$bpid" 2>/dev/null || return 0
+    sleep 0.1
+  done
+  kill -KILL -- -"$bpid" 2>/dev/null
+}
+
+# Login state is shared across every agent: all sessions seed from one profile
+# and merge their cookies back on exit, so a login made in any agent reaches all
+# the others on their next session. Cookies are merged by (host, name, path)
+# keeping the newest row, so a session that has been open for hours cannot
+# clobber a login another session made while it was idle. Staged-then-renamed
+# writes mean a crash cannot leave a half-written cookie DB.
+merge_cookies() {
+  local f=$1 src="$dir/$1" dst="$SEED/$1" tmp
+  [ -f "$src" ] || return 0
+  mkdir -p "$SEED/$(dirname "$f")"
+  tmp="$dst.tmp.$$"
+  if [ ! -f "$dst" ] || ! command -v sqlite3 >/dev/null 2>&1; then
+    cp "$src" "$tmp" 2>/dev/null && mv -f "$tmp" "$dst" 2>/dev/null
+    return 0
+  fi
+  if ! sqlite3 "$dst" >/dev/null 2>&1 <<SQL
+.timeout 5000
+ATTACH DATABASE '$src' AS src;
+INSERT OR REPLACE INTO main.cookies
+  SELECT * FROM src.cookies AS n
+  WHERE NOT EXISTS (
+    SELECT 1 FROM main.cookies AS m
+    WHERE m.host_key = n.host_key AND m.name = n.name AND m.path = n.path
+      AND m.top_frame_site_key = n.top_frame_site_key
+      AND m.last_update_utc >= n.last_update_utc);
+DETACH DATABASE src;
+SQL
+  then
+    cp "$src" "$tmp" 2>/dev/null && mv -f "$tmp" "$dst" 2>/dev/null
+  fi
+  rm -f "$tmp" 2>/dev/null
+}
+
+save_back() {
+  [ "$SAVE" = "1" ] || return 0
+  [ -d "$SEED" ] || return 0
+  merge_cookies Default/Cookies
+  merge_cookies Default/Network/Cookies
+  for f in "Local State" Default/Preferences; do
+    [ -f "$dir/$f" ] || continue
+    mkdir -p "$SEED/$(dirname "$f")"
+    cp "$dir/$f" "$SEED/$f.tmp.$$" 2>/dev/null \
+      && mv -f "$SEED/$f.tmp.$$" "$SEED/$f" 2>/dev/null
+  done
+  # LevelDB cannot be merged row-wise, so only a session that actually wrote to
+  # local storage gets to replace it. Sessions that never touched it keep the
+  # seed's mtime via cp -a and are skipped. Replaced in place rather than via a
+  # staging dir: concurrent sessions racing on a staging rename can nest it.
+  if [ -d "$dir/Default/Local Storage" ] && [ -d "$SEED/Default/Local Storage" ] \
+     && [ -n "$(find "$dir/Default/Local Storage" -newer "$SEED/Default/Local Storage" -print -quit 2>/dev/null)" ]; then
+    rm -rf "$SEED/Default/Local Storage"
+    cp -a "$dir/Default/Local Storage" "$SEED/Default/Local Storage" 2>/dev/null
+  fi
+}
+
+cleanup() {
+  kill "$wpid" "$mpid" 2>/dev/null
+  kill_tree
+  save_back
+  rm -rf "$dir"
+}
+trap cleanup EXIT
+trap 'exit 130' INT HUP TERM
+
+# If this wrapper is killed outright (SIGKILL, closed stdout), nothing above
+# runs. The watchdog outlives us and reaps the browser and the profile.
+(
+  while kill -0 "$$" 2>/dev/null; do sleep 2; done
+  kill_tree
+  save_back
+  rm -rf "$dir"
+) &
+wpid=$!
+
+if ! port=$(free_port); then
+  echo "brave-mcp: brave never opened a debugging port, see $log" >&2
+  tail -5 "$log" >&2
+  exit 1
+fi
+
+for _ in $(seq 1 100); do
+  curl -sf --max-time 1 "http://127.0.0.1:$port/json/version" >/dev/null 2>&1 && break
+  kill -0 "$bpid" 2>/dev/null || { echo "brave-mcp: brave died on startup, see $log" >&2; tail -5 "$log" >&2; exit 1; }
+  sleep 0.1
+done
+
+# 0<&0 is required: bash points background jobs at /dev/null otherwise, and the
+# MCP client's stdin is the whole conversation.
+npx -y "$MCP_PKG" --browserUrl="http://127.0.0.1:$port" "${args[@]+"${args[@]}"}" 0<&0 &
+mpid=$!
+wait "$mpid"

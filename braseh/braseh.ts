@@ -1,7 +1,6 @@
 import { onDistro, onPlatform } from 'braseh';
 import {
   aiToolsRole,
-  alacrittyRole,
   braveRole,
   cliToolsRole,
   cosmicRole,
@@ -32,10 +31,6 @@ export default () => {
         buildEssential: pkgs['build-essential'],
         unzip: pkgs.unzip,
       });
-      alacrittyRole({
-        rustup: languages.rustup,
-        buildEssential: pkgs['build-essential'],
-      });
       cliToolsRole({
         rustup: languages.rustup,
         buildEssential: pkgs['build-essential'],
@@ -43,11 +38,11 @@ export default () => {
       });
       fontsRole();
       cosmicRole();
-      desktopRole({ user: hostUser });
+      desktopRole();
       aiToolsRole({ vp: vp.installNode, curl: pkgs.curl });
       const dotfiles = dotfilesRole();
       braveRole({ dotfiles: dotfiles.repo });
-      vaultRole();
+      vaultRole({ dotfiles: dotfiles.repo });
     });
   });
 };

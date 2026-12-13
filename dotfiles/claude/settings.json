@@ -1,9 +1,16 @@
 {
+  "env": {
+    "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"
+  },
   "permissions": {
     "defaultMode": "auto"
   },
   "model": "opus",
   "workflowKeywordTriggerEnabled": false,
+  "statusLine": {
+    "type": "command",
+    "command": "~/.claude/statusline.sh"
+  },
   "modelSettings": {
     "claude-opus-5-5": {
       "effortLevel": "xhigh"

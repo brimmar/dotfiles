@@ -1,4 +1,4 @@
-import { dir, git, link } from 'braseh';
+import { dir, git, link, script } from 'braseh';
 
 export interface DotfilesRoleProps {
   repoUrl?: string;
@@ -23,21 +23,18 @@ export function dotfilesRole(props: DotfilesRoleProps = {}) {
   });
 
   const configDir = dir('~/.config');
-  const geminiDir = dir('~/.gemini');
-  const geminiCliDir = dir('~/.gemini/antigravity-cli', { dependsOn: [geminiDir] });
-  const codexDir = dir('~/.codex');
-  const grokDir = dir('~/.grok');
-  const grokbotDir = dir('~/.grokbot');
-  const claudeDir = dir('~/.claude');
-  const opencodeDir = dir('~/.config/opencode', { dependsOn: [configDir] });
 
   const binFiles = [
     'timer',
     'braseh-vault-decrypt',
+    'brave-mcp',
+    'nitro-audio-cycle',
   ];
 
   const binLinks = binFiles.map((name) =>
+    // force: a kept /home can hold an older plain copy here, and link() refuses to replace one.
     link(`~/.local/bin/${name}`, `${basePath}/dotfiles/bin/${name}`, {
+      force: true,
       dependsOn: [repo],
     }),
   );
@@ -73,73 +70,42 @@ export function dotfilesRole(props: DotfilesRoleProps = {}) {
       '~/.oh-my-bash/custom/aliases/ytdl.aliases.sh',
       `${basePath}/dotfiles/oh-my-bash/.oh-my-bash/custom/aliases/ytdl.aliases.sh`,
       {
+        force: true,
         dependsOn: [repo, ohMyBash],
       },
     ),
-    // Coding agents configuration
-    link('~/.gemini/config', `${basePath}/dotfiles/gemini/config`, {
-      dependsOn: [repo, geminiDir],
-    }),
-    link('~/.gemini/settings.json', `${basePath}/dotfiles/gemini/settings.json`, {
-      dependsOn: [repo, geminiDir],
-    }),
-    link(
-      '~/.gemini/antigravity-cli/settings.json',
-      `${basePath}/dotfiles/gemini/antigravity-cli/settings.json`,
-      {
-        dependsOn: [repo, geminiCliDir],
-      },
-    ),
-    link(
-      '~/.gemini/antigravity-cli/trusted_hooks.json',
-      `${basePath}/dotfiles/gemini/antigravity-cli/trusted_hooks.json`,
-      {
-        dependsOn: [repo, geminiCliDir],
-      },
-    ),
-    link(
-      '~/.gemini/antigravity-cli/skills',
-      `${basePath}/dotfiles/gemini/antigravity-cli/skills`,
-      {
-        dependsOn: [repo, geminiCliDir],
-      },
-    ),
-    link(
-      '~/.gemini/antigravity-cli/mcp',
-      `${basePath}/dotfiles/gemini/antigravity-cli/mcp`,
-      {
-        dependsOn: [repo, geminiCliDir],
-      },
-    ),
-    link('~/.codex/config.toml', `${basePath}/dotfiles/codex/config.toml`, {
-      dependsOn: [repo, codexDir],
-    }),
-    link('~/.codex/skills', `${basePath}/dotfiles/codex/skills`, {
-      dependsOn: [repo, codexDir],
-    }),
-    link('~/.codex/prompts', `${basePath}/dotfiles/codex/prompts`, {
-      dependsOn: [repo, codexDir],
-    }),
-    link('~/.grok/config.toml', `${basePath}/dotfiles/grok/config.toml`, {
-      dependsOn: [repo, grokDir],
-    }),
-    link('~/.grok/skills', `${basePath}/dotfiles/grok/skills`, {
-      dependsOn: [repo, grokDir],
-    }),
-    link('~/.grokbot/settings.json', `${basePath}/dotfiles/grokbot/settings.json`, {
-      dependsOn: [repo, grokbotDir],
-    }),
-    link('~/.claude/settings.json', `${basePath}/dotfiles/claude/settings.json`, {
-      dependsOn: [repo, claudeDir],
-    }),
-    link('~/.config/opencode/opencode.json', `${basePath}/dotfiles/opencode/opencode.json`, {
-      dependsOn: [repo, opencodeDir],
-    }),
-    link('~/.config/opencode/commands', `${basePath}/dotfiles/opencode/commands`, {
-      dependsOn: [repo, opencodeDir],
+    link('~/.claude/statusline.sh', `${basePath}/dotfiles/claude/statusline.sh`, {
+      force: true,
+      dependsOn: [repo],
     }),
     ...binLinks,
   ];
 
-  return { repo, configDir, links };
+  // Coding agents rewrite their own settings, which replaces a symlink with a plain file and
+  // makes the next apply fail on it. Copy these once. After that the agent owns them.
+  const agentFiles = {
+    '~/.gemini/config': 'gemini/config',
+    '~/.gemini/settings.json': 'gemini/settings.json',
+    '~/.gemini/antigravity-cli/settings.json': 'gemini/antigravity-cli/settings.json',
+    '~/.gemini/antigravity-cli/trusted_hooks.json': 'gemini/antigravity-cli/trusted_hooks.json',
+    '~/.gemini/antigravity-cli/skills': 'gemini/antigravity-cli/skills',
+    '~/.gemini/antigravity-cli/mcp': 'gemini/antigravity-cli/mcp',
+    '~/.codex/config.toml': 'codex/config.toml',
+    '~/.codex/skills': 'codex/skills',
+    '~/.codex/prompts': 'codex/prompts',
+    '~/.grok/config.toml': 'grok/config.toml',
+    '~/.grok/skills': 'grok/skills',
+    '~/.grokbot/settings.json': 'grokbot/settings.json',
+    '~/.claude/settings.json': 'claude/settings.json',
+    '~/.config/opencode/opencode.json': 'opencode/opencode.json',
+    '~/.config/opencode/commands': 'opencode/commands',
+  };
+  const agentConfigs = Object.entries(agentFiles).map(([target, source]) =>
+    script(
+      `mkdir -p "$(dirname ${target})" && cp -r ${basePath}/dotfiles/${source} ${target}`,
+      { unless: `test -e ${target}`, dependsOn: [repo] },
+    ),
+  );
+
+  return { repo, configDir, links, agentConfigs };
 }

@@ -1,58 +1,34 @@
-import { dir, file, script, secret } from 'braseh';
+import { type ResourceHandle, script } from 'braseh';
 
-export function vaultRole() {
-  const sshDir = dir('~/.ssh', { mode: 0o700 });
+/**
+ * Write a vault secret to `path` only when that file is missing. ~/.localrc and ~/.ssh/config get
+ * edited by hand and agents rotate their tokens, so on a machine in use the vault copy is the older one.
+ * `secrets get` ends its output with a newline, which OpenSSH requires in a private key.
+ */
+function seedSecret(path: string, name: string, dependsOn: ResourceHandle[] = []) {
+  return script(
+    `umask 077 && mkdir -p "$(dirname ${path})" && ~/.local/bin/braseh secrets get ${name} > ${path}`,
+    { workingDir: '~/dotfiles', unless: `test -s ${path}`, dependsOn },
+  );
+}
 
-  const sshPrivate = file('~/.ssh/id_ed25519', {
-    content: secret('ssh_private_key'),
-    mode: 0o600,
-    dependsOn: [sshDir],
-  });
+export function vaultRole(props: { dotfiles?: ResourceHandle } = {}) {
+  const after = props.dotfiles ? [props.dotfiles] : [];
 
-  const sshPublic = file('~/.ssh/id_ed25519.pub', {
-    content: secret('ssh_public_key'),
-    mode: 0o644,
-    dependsOn: [sshDir],
-  });
-
-  const sshConfig = file('~/.ssh/config', {
-    content: secret('ssh_config'),
-    mode: 0o600,
-    dependsOn: [sshDir],
-  });
-
-  const userGitConfig = file('~/user.gitconfig', {
-    content: secret('user_git_config'),
-    mode: 0o644,
-  });
-
-  const localrc = file('~/.localrc', {
-    content: secret('localrc'),
-    mode: 0o600,
-  });
-
-  const psqlrc = file('~/.psqlrc', {
-    content: secret('psqlrc'),
-    mode: 0o644,
-  });
+  seedSecret('~/.ssh/id_ed25519', 'ssh_private_key', after);
+  seedSecret('~/.ssh/id_ed25519.pub', 'ssh_public_key', after);
+  seedSecret('~/.ssh/config', 'ssh_config', after);
+  seedSecret('~/user.gitconfig', 'user_git_config', after);
+  seedSecret('~/.localrc', 'localrc', after);
+  seedSecret('~/.psqlrc', 'psqlrc', after);
 
   // Coding agents credentials
-  const agyOAuth = file('~/.gemini/oauth_creds.json', {
-    content: secret('agy_oauth_creds'),
-    mode: 0o600,
-  });
+  const agyOAuth = seedSecret('~/.gemini/oauth_creds.json', 'agy_oauth_creds', after);
+  seedSecret('~/.gemini/google_accounts.json', 'agy_google_accounts', after);
+  seedSecret('~/.gemini/installation_id', 'agy_installation_id', after);
 
-  const agyAccounts = file('~/.gemini/google_accounts.json', {
-    content: secret('agy_google_accounts'),
-    mode: 0o600,
-  });
-
-  const agyInstallationId = file('~/.gemini/installation_id', {
-    content: secret('agy_installation_id'),
-    mode: 0o600,
-  });
-
-  const agyKeyring = script(
+  // Only where agy has never run. After that its own token, in the keyring, is the newer one.
+  script(
     `python3 -c "
 import json, os, sys
 try:
@@ -94,53 +70,14 @@ except Exception:
     pass
 "`,
     {
+      unless: 'test -d ~/.gemini/antigravity-cli/conversations',
       dependsOn: [agyOAuth],
     },
   );
 
-  const codexAuth = file('~/.codex/auth.json', {
-    content: secret('codex_auth'),
-    mode: 0o600,
-  });
-
-  const grokAuth = file('~/.grok/auth.json', {
-    content: secret('grok_auth'),
-    mode: 0o600,
-  });
-
-  const grokAgentId = file('~/.grok/agent_id', {
-    content: secret('grok_agent_id'),
-    mode: 0o600,
-  });
-
-  const grokbotCred = file('~/.grokbot/local-exec-daemon-credential.json', {
-    content: secret('grokbot_credential'),
-    mode: 0o600,
-  });
-
-  const opencodeDir = dir('~/.local/share/opencode');
-  const opencodeAuth = file('~/.local/share/opencode/auth.json', {
-    content: secret('opencode_auth'),
-    mode: 0o600,
-    dependsOn: [opencodeDir],
-  });
-
-  return {
-    sshDir,
-    sshPrivate,
-    sshPublic,
-    sshConfig,
-    userGitConfig,
-    localrc,
-    psqlrc,
-    agyOAuth,
-    agyAccounts,
-    agyInstallationId,
-    agyKeyring,
-    codexAuth,
-    grokAuth,
-    grokAgentId,
-    grokbotCred,
-    opencodeAuth,
-  };
+  seedSecret('~/.codex/auth.json', 'codex_auth', after);
+  seedSecret('~/.grok/auth.json', 'grok_auth', after);
+  seedSecret('~/.grok/agent_id', 'grok_agent_id', after);
+  seedSecret('~/.grokbot/local-exec-daemon-credential.json', 'grokbot_credential', after);
+  seedSecret('~/.local/share/opencode/auth.json', 'opencode_auth', after);
 }

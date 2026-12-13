@@ -1,4 +1,5 @@
-import { aptRepository, link, pkg, type ResourceHandle, script } from 'braseh';
+import { aptRepository, link, pkg, type ResourceHandle, script, service } from 'braseh';
+import { ubuntuCodename } from './docker';
 
 export interface CliToolsRoleProps {
   rustup?: ResourceHandle;
@@ -8,6 +9,7 @@ export interface CliToolsRoleProps {
 
 export function cliToolsRole(props: CliToolsRoleProps = {}) {
   // Terminal & Editor
+  const alacritty = pkg('alacritty');
   const neovim = pkg('neovim');
 
   // Bat & symlink batcat -> bat
@@ -31,11 +33,7 @@ export function cliToolsRole(props: CliToolsRoleProps = {}) {
     ...(props.libsslDev ? [props.libsslDev] : []),
   ];
 
-  // Delta via cargo
-  const delta = script('~/.cargo/bin/cargo install git-delta', {
-    unless: 'command -v delta >/dev/null 2>&1 || test -f ~/.cargo/bin/delta',
-    dependsOn: cargoDepends,
-  });
+  const delta = pkg('git-delta');
 
   // Zellij terminal multiplexer
   const zellij = script('~/.cargo/bin/cargo install --locked zellij', {
@@ -44,13 +42,26 @@ export function cliToolsRole(props: CliToolsRoleProps = {}) {
   });
 
   // eza modern replacement for ls
-  const ezaRepo = aptRepository('gierens', {
-    uri: 'http://deb.gierens.de',
-    distribution: 'stable',
-    components: ['main'],
-    key: 'https://raw.githubusercontent.com/eza-community/eza/main/deb.asc',
-  });
-  const ezaPkg = pkg('eza', { dependsOn: [ezaRepo] });
+  const eza = pkg('eza');
 
-  return { neovim, batPkg, batLink, ghRepo, ghPkg, ezaRepo, ezaPkg, delta, zellij };
+  // Tailscale
+  const tailscaleRepo = aptRepository('tailscale', {
+    uri: 'https://pkgs.tailscale.com/stable/ubuntu',
+    distribution: ubuntuCodename(),
+    components: ['main'],
+    key: `https://pkgs.tailscale.com/stable/ubuntu/${ubuntuCodename()}.noarmor.gpg`,
+  });
+  const tailscale = pkg('tailscale', { dependsOn: [tailscaleRepo] });
+  service('tailscaled', { state: 'started', enabled: true, dependsOn: [tailscale] });
+
+  // Google Cloud CLI
+  const gcloudRepo = aptRepository('google-cloud-sdk', {
+    uri: 'https://packages.cloud.google.com/apt',
+    distribution: 'cloud-sdk',
+    components: ['main'],
+    key: 'https://packages.cloud.google.com/apt/doc/apt-key.gpg',
+  });
+  const gcloud = pkg('google-cloud-cli', { dependsOn: [gcloudRepo] });
+
+  return { alacritty, neovim, batPkg, batLink, ghRepo, ghPkg, eza, delta, zellij, tailscale, gcloud };
 }

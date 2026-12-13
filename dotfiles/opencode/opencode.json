@@ -5,18 +5,31 @@
 		"brave": {
 			"type": "local",
 			"command": [
+				"/home/brimmar/.local/bin/brave-mcp",
+				"--seed",
+				"/home/brimmar/.cache/brave-mcp/profile",
+				"--no-usage-statistics",
+				"--no-page-id-routing",
+				"--no-performance-crux"
+			],
+			"enabled": true,
+			"environment": {}
+		},
+		"rea": {
+			"type": "local",
+			"command": [
 				"npx",
 				"-y",
-				"chrome-devtools-mcp@latest",
-				"--executablePath=/usr/bin/brave-browser",
-				"--userDataDir=/home/brimmar/.cache/chrome-devtools-mcp/opencode",
-				"--no-usage-statistics",
-				"--ignoreDefaultChromeArg=--enable-automation",
-				"--ignoreDefaultChromeArg=--password-store=basic",
-				"--chromeArg=--disable-blink-features=AutomationControlled",
-				"--chromeArg=--no-default-browser-check",
-        "--chromeArg=--enable-unsafe-webgpu",
-        "--chromeArg=--enable-features=Vulkan"
+				"rea-agents@6.3.0",
+				"mcp"
+			],
+			"enabled": true,
+			"environment": {}
+		},
+		"colab-mcp": {
+			"type": "local",
+			"command": [
+				"/home/brimmar/.local/bin/colab-mcp"
 			],
 			"enabled": true,
 			"environment": {}

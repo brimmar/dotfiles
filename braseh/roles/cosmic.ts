@@ -1,7 +1,63 @@
-import { file, type ResourceHandle } from 'braseh';
+import { homedir } from 'node:os';
+import { file, type ResourceHandle, script } from 'braseh';
+
+/** The 7 fixed workspaces from GNOME, on the laptop panel. COSMIC adds new ones after them. */
+const pinnedWorkspaces = Array.from(
+  { length: 7 },
+  (_, i) =>
+    `(output: (name: "eDP-1", edid: Some((manufacturer: ('B', 'O', 'E'), product: 2818, serial: None, manufacture_week: 1, manufacture_year: 2022, model_year: None))), tiling_enabled: true, id: Some("pinned-${i + 1}"), name: None)`,
+).join(', ');
+
+/**
+ * LG ultrawide above the laptop panel, as it was in GNOME. COSMIC looks this up by the exact
+ * connector, make and model, and lines the screens up side by side when nothing matches.
+ */
+const monitors = `(config: {
+    [
+        (connector: "HDMI-A-1", make: "LG Electronics", model: "LG HDR WFHD"),
+        (connector: "eDP-1", make: "BOE", model: "0x0B02"),
+    ]: [
+        (mode: ((2560, 1080), Some(59978)), scale: 1.0, transform: Normal, position: (1631, 0)),
+        (mode: ((1920, 1080), Some(60002)), scale: 1.0, transform: Normal, position: (0, 1080), xwayland_primary: true),
+    ],
+})`;
 
 export function cosmicRole(): Record<string, ResourceHandle> {
   const resources: Record<string, ResourceHandle> = {};
+
+  // Keyboard: Brazilian ABNT2, with GNOME's repeat delay and speed
+  resources.keyboard = file('~/.config/cosmic/com.system76.CosmicComp/v1/xkb_config', {
+    content:
+      '(rules: "", model: "", layout: "br", variant: "", options: None, repeat_delay: 500, repeat_rate: 33)\n',
+  });
+
+  // The Nitro key cycles the audio output
+  resources.shortcuts = file('~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom', {
+    content: `{\n    (modifiers: [], key: "XF86Launch1", description: Some("Saída de áudio")): Spawn("${homedir()}/.local/bin/nitro-audio-cycle"),\n}\n`,
+  });
+
+  // Super+T opens Alacritty. The other system actions keep COSMIC's defaults.
+  resources.systemActions = file(
+    '~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/system_actions',
+    { content: '{\n    Terminal: "alacritty",\n}\n' },
+  );
+
+  // The Android emulator floats
+  resources.floating = file(
+    '~/.config/cosmic/com.system76.CosmicSettings.WindowRules/v1/tiling_exception_custom',
+    { content: '[\n    (appid: "Emulator", titles: [".*"]),\n]\n' },
+  );
+
+  resources.pinnedWorkspaces = file(
+    '~/.config/cosmic/com.system76.CosmicComp/v1/pinned_workspaces',
+    { content: `[${pinnedWorkspaces}]\n` },
+  );
+
+  // Written once. COSMIC rewrites this file whenever the screens change.
+  resources.monitors = script(
+    `mkdir -p ~/.local/state/cosmic-comp && cat > ~/.local/state/cosmic-comp/outputs.ron <<'EOF'\n${monitors}\nEOF`,
+    { unless: 'grep -q HDMI-A-1 ~/.local/state/cosmic-comp/outputs.ron' },
+  );
 
   // Theme mode: prefer dark
   resources.darkTheme = file('~/.config/cosmic/com.system76.CosmicTheme.Mode/v1/is_dark', {
@@ -58,7 +114,7 @@ export function cosmicRole(): Record<string, ResourceHandle> {
   resources.autotileBehavior = file(
     '~/.config/cosmic/com.system76.CosmicComp/v1/autotile_behavior',
     {
-      content: 'BootOn\n',
+      content: 'Global\n',
     },
   );
   // Top panel only: leaving "Dock" out of the entries removes the dock.
@@ -154,6 +210,7 @@ export function cosmicRole(): Record<string, ResourceHandle> {
     {
       content: `Some(([
 ], [
+    "io.github.cosmic_utils.minimon-applet",
     "com.system76.CosmicAppletStatusArea",
     "com.system76.CosmicAppletAudio",
     "com.system76.CosmicAppletNetwork",

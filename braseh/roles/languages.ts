@@ -22,16 +22,31 @@ export function languagesRole(props: LanguagesRoleProps = {}) {
   const golang = pkg('golang-go');
 
   // Python
-  const python = pkg('python3');
+  const python = pkg('python3-dev');
+  pkg('python3-venv');
 
-  // PHP 8.5 from Ubuntu itself: 26.04 ships it, and the Ondrej PPA has no 26.04 builds.
+  // PHP 8.5 and composer from Ubuntu itself: 26.04 ships them.
   const phpPackages = [
     'php8.5-cli',
     'php8.5-common',
+    'php8.5-bcmath',
     'php8.5-curl',
+    'php8.5-gd',
+    'php8.5-gmp',
+    'php8.5-igbinary',
+    'php8.5-imagick',
+    'php8.5-intl',
     'php8.5-mbstring',
+    'php8.5-mysql',
+    'php8.5-pgsql',
+    'php8.5-readline',
+    'php8.5-redis',
+    'php8.5-soap',
+    'php8.5-sqlite3',
+    'php8.5-tidy',
     'php8.5-xml',
     'php8.5-zip',
+    'composer',
   ].map((name) => pkg(name));
 
   return { rustup, golang, python, phpPackages };

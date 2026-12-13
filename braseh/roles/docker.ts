@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
-import { aptRepository, group, pkg, service, user } from 'braseh';
+import { aptRepository, file, group, pkg, script, service, user } from 'braseh';
 
-/** Ubuntu codename of this machine (resolute on Pop!_OS 26.04), so Docker's repo matches the release. */
-function ubuntuCodename(): string {
+/** Ubuntu codename of this machine (resolute on Pop!_OS 26.04), so apt repos match the release. */
+export function ubuntuCodename(): string {
   const osRelease = readFileSync('/etc/os-release', 'utf8');
   const value =
     osRelease.match(/^UBUNTU_CODENAME=(.*)$/m)?.[1] ?? osRelease.match(/^VERSION_CODENAME=(.*)$/m)?.[1];
@@ -25,7 +25,14 @@ export function dockerRole(props: DockerRoleProps = {}) {
     key: 'https://download.docker.com/linux/ubuntu/gpg',
   });
 
-  const dockerPkg = pkg('docker-ce', { dependsOn: [repo] });
+  // Rotates container logs. Docker's default driver lets them grow without limit.
+  const daemon = file('/etc/docker/daemon.json', {
+    content: '{ "log-driver": "local" }\n',
+    mode: 0o644,
+    become: true,
+  });
+
+  const dockerPkg = pkg('docker-ce', { dependsOn: [repo, daemon] });
   const dockerGroup = group('docker');
 
   const dockerUser = user(targetUser, {
@@ -39,5 +46,11 @@ export function dockerRole(props: DockerRoleProps = {}) {
     dependsOn: [dockerPkg],
   });
 
-  return { repo, dockerPkg, dockerGroup, dockerUser, dockerService };
+  // Local mail catcher for the dev stacks: SMTP on 1025, inbox on http://localhost:8025
+  const mailpit = script(
+    'docker run -d --name mailpit --restart unless-stopped -p 1025:1025 -p 8025:8025 axllent/mailpit',
+    { unless: 'docker inspect mailpit', become: true, dependsOn: [dockerService] },
+  );
+
+  return { repo, dockerPkg, dockerGroup, dockerUser, dockerService, mailpit };
 }

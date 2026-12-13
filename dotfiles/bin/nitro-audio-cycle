@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""Cycle the default output: notebook speakers, monitor HDMI, headphones."""
+
+import json
+import os
+import subprocess
+import time
+from pathlib import Path
+
+SPEAKER_PORT = "[Out] Speaker"
+HEADPHONE_PORT = "[Out] Headphones"
+DEBOUNCE_S = 0.35
+
+
+def pactl(*args):
+    env = os.environ.copy()
+    env["LC_ALL"] = "C"
+    result = subprocess.run(
+        ["pactl", *args],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.strip() or f"pactl {' '.join(args)} failed")
+    return result.stdout
+
+
+def load_json(kind):
+    raw = pactl("-f", "json", "list", kind)
+    start = raw.find("[")
+    if start < 0:
+        start = raw.find("{")
+    return json.loads(raw[start:])
+
+
+def notify(summary):
+    subprocess.run(
+        [
+            "notify-send",
+            "-a",
+            "Áudio",
+            "-t",
+            "2000",
+            "-i",
+            "audio-volume-high",
+            "Áudio",
+            summary,
+        ],
+        check=False,
+    )
+
+
+def debounce():
+    path = Path.home() / ".cache" / "nitro-audio-cycle.ts"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    try:
+        if now - float(path.read_text()) < DEBOUNCE_S:
+            return True
+    except (OSError, ValueError):
+        pass
+    path.write_text(str(now))
+    return False
+
+
+def outputs():
+    sinks = load_json("sinks")
+    cards = load_json("cards")
+    speaker = None
+    headphones = False
+    monitors = []
+    for sink in sinks:
+        ports = {port["name"]: port for port in sink.get("ports") or []}
+        if SPEAKER_PORT in ports:
+            speaker = sink
+            phone = ports.get(HEADPHONE_PORT)
+            headphones = bool(phone and phone.get("availability") == "available")
+            continue
+        for port in sink.get("ports") or []:
+            if "hdmi" not in port.get("name", "").lower():
+                continue
+            if port.get("availability") == "available":
+                monitors.append(sink)
+                break
+    monitor = pick_monitor(monitors, cards)
+    choices = []
+    if speaker:
+        choices.append(("speaker", "Notebook", speaker["name"], SPEAKER_PORT))
+    if monitor:
+        label = monitor_label(monitor, cards)
+        choices.append(("monitor", label, monitor["name"], None))
+    if speaker and headphones:
+        choices.append(("headphones", "Fone", speaker["name"], HEADPHONE_PORT))
+    return choices, speaker
+
+
+def pick_monitor(monitors, cards):
+    if not monitors:
+        return None
+    named = []
+    for sink in monitors:
+        if monitor_product(sink, cards):
+            named.append(sink)
+    return named[0] if named else monitors[0]
+
+
+def card_for_sink(sink_name, cards):
+    for card in cards:
+        ports = card.get("ports") or {}
+        if not isinstance(ports, dict):
+            continue
+        for port in ports.values():
+            profiles = port.get("profiles") or []
+            # Match the NVIDIA card that owns an available HDMI port.
+            props = port.get("properties") or {}
+            if props.get("device.product.name") and "hdmi" in (port.get("name") or ""):
+                card_name = card.get("name") or ""
+                if card_name.replace("alsa_card.", "") and card_name.split("alsa_card.", 1)[-1] in sink_name:
+                    return card
+    for card in cards:
+        card_name = card.get("name") or ""
+        token = card_name.split("alsa_card.", 1)[-1]
+        if token and token in sink_name:
+            return card
+    return None
+
+
+def monitor_product(sink, cards):
+    card = card_for_sink(sink["name"], cards)
+    if not card:
+        return ""
+    ports = card.get("ports") or {}
+    if not isinstance(ports, dict):
+        return ""
+    for port in ports.values():
+        if port.get("availability") != "available":
+            continue
+        name = (port.get("properties") or {}).get("device.product.name") or ""
+        if name:
+            return name
+    return ""
+
+
+def monitor_label(sink, cards):
+    product = monitor_product(sink, cards)
+    if product:
+        return f"Monitor ({product})"
+    return "Monitor"
+
+
+def current_id(choices, default_name, speaker):
+    active = speaker.get("active_port") if speaker else None
+    for index, (key, _label, sink_name, port) in enumerate(choices):
+        if sink_name != default_name:
+            continue
+        if port is None or port == active:
+            return index
+        if key == "speaker" and active != HEADPHONE_PORT:
+            return index
+    return None
+
+
+def move_streams(sink_name):
+    listing = pactl("list", "short", "sink-inputs")
+    for line in listing.splitlines():
+        if not line.strip():
+            continue
+        index = line.split()[0]
+        subprocess.run(
+            ["pactl", "move-sink-input", index, sink_name],
+            check=False,
+            env={**os.environ, "LC_ALL": "C"},
+            capture_output=True,
+            text=True,
+        )
+
+
+def apply(choice):
+    _key, _label, sink_name, port = choice
+    if port:
+        pactl("set-sink-port", sink_name, port)
+    pactl("set-default-sink", sink_name)
+    move_streams(sink_name)
+
+
+def main():
+    if debounce():
+        return
+    choices, speaker = outputs()
+    if not choices:
+        notify("Nenhuma saída encontrada")
+        return
+    default_name = pactl("get-default-sink").strip()
+    current = current_id(choices, default_name, speaker)
+    nxt = choices[0] if current is None else choices[(current + 1) % len(choices)]
+    apply(nxt)
+    notify(nxt[1])
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        notify(str(exc))
+        raise
